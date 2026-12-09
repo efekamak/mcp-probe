@@ -162,6 +162,46 @@
       "url": "https://nuxt.com/mcp"
     },
     {
+      "id": "grep-mcp",
+      "name": "Grep by Vercel MCP",
+      "package": "mcp.grep.app",
+      "repositoryUrl": "https://vercel.com/blog/grep-a-million-github-repositories-via-mcp",
+      "transport": "http",
+      "url": "https://mcp.grep.app"
+    },
+    {
+      "id": "livekit-docs-mcp",
+      "name": "LiveKit Docs MCP",
+      "package": "docs.livekit.io/mcp",
+      "repositoryUrl": "https://docs.livekit.io/reference/developer-tools/docs-mcp/",
+      "transport": "http",
+      "url": "https://docs.livekit.io/mcp"
+    },
+    {
+      "id": "nuxt-ui-mcp",
+      "name": "Nuxt UI MCP",
+      "package": "ui.nuxt.com/mcp",
+      "repositoryUrl": "https://github.com/nuxt/ui",
+      "transport": "http",
+      "url": "https://ui.nuxt.com/mcp"
+    },
+    {
+      "id": "gradio-docs-mcp",
+      "name": "Gradio Docs MCP",
+      "package": "gradio-docs-mcp.hf.space",
+      "repositoryUrl": "https://www.gradio.app/guides/using-docs-mcp",
+      "transport": "http",
+      "url": "https://gradio-docs-mcp.hf.space/gradio_api/mcp/"
+    },
+    {
+      "id": "llamaindex-docs-mcp",
+      "name": "LlamaIndex Docs MCP",
+      "package": "developers.llamaindex.ai/mcp",
+      "repositoryUrl": "https://developers.llamaindex.ai/for-agents/mcp/",
+      "transport": "http",
+      "url": "https://developers.llamaindex.ai/mcp"
+    },
+    {
       "id": "playwright-mcp",
       "name": "Playwright MCP",
       "package": "@playwright/mcp",
@@ -232,6 +272,24 @@
       "transport": "stdio",
       "command": "npx",
       "args": ["-y", "@mastra/mcp-docs-server"]
+    },
+    {
+      "id": "next-devtools-mcp",
+      "name": "Next.js DevTools MCP",
+      "package": "next-devtools-mcp",
+      "repositoryUrl": "https://github.com/vercel/next-devtools-mcp",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "next-devtools-mcp"]
+    },
+    {
+      "id": "angular-cli-mcp",
+      "name": "Angular CLI MCP",
+      "package": "@angular/cli",
+      "repositoryUrl": "https://github.com/angular/angular-cli",
+      "transport": "stdio",
+      "command": "npx",
+      "args": ["-y", "@angular/cli", "mcp"]
     }
   ]
 }

@@ -37,6 +37,26 @@ inputs:
     description: "Gemini schema mode: json-schema (default, parametersJsonSchema) or parameters (strict legacy OpenAPI subset)."
     required: false
     default: "json-schema"
+  http-headers:
+    description: "Newline-separated 'Key: Value' HTTP headers for authenticated Streamable HTTP endpoints (for example an Authorization header built from a repository secret). Every value is masked in logs and redacted from all reports."
+    required: false
+    default: ""
+  stdio-env:
+    description: "Newline-separated KEY=VALUE environment variables passed to the stdio server. Every value is masked in logs and redacted from all reports."
+    required: false
+    default: ""
+  baseline-path:
+    description: "Path to a previous mcp-probe JSON report (for example from a main branch artifact) to diff against. Must resolve inside GITHUB_WORKSPACE or RUNNER_TEMP."
+    required: false
+    default: ""
+  max-token-delta:
+    description: "Maximum allowed increase in tools/list tokens versus baseline-path (integer, 0 to 1000000). Requires baseline-path."
+    required: false
+    default: ""
+  fail-on-breaking:
+    description: "When baseline-path is set, fail on breaking tool schema changes, newly failing checks, new provider errors, or new safety errors (true or false)."
+    required: false
+    default: "true"
 outputs:
   status:
     description: "Audit outcome: passed, warned, failed, or error."
@@ -54,6 +74,12 @@ outputs:
     description: "Path under RUNNER_TEMP to the JSON audit report."
   sarif-path:
     description: "Path under RUNNER_TEMP to the SARIF 2.1.0 report for GitHub Code Scanning."
+  token-delta:
+    description: "Signed tools/list token delta versus baseline-path (for example -12 or 340). Empty without a baseline or when tokenizers differ."
+  breaking-changes:
+    description: "Number of tools with breaking schema changes (new required or removed parameters) versus baseline-path."
+  regressed-checks:
+    description: "Number of checks that newly fail versus baseline-path."
 runs:
   using: "node24"
   main: "dist-action/index.js"

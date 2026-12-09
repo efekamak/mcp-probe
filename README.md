@@ -2,7 +2,7 @@
 
 Deterministic conformance, cross-provider tool schema compatibility, context token budget, and tool-poisoning audit CLI and GitHub Action for Model Context Protocol (MCP) servers.
 
-Live daily scorecard: [efekamak.github.io/mcp-probe](https://efekamak.github.io/mcp-probe/)
+Live daily scorecard of 35 official public MCP servers: [efekamak.github.io/mcp-probe](https://efekamak.github.io/mcp-probe/) (filters, search, and sort are kept in the URL, so any view can be shared as a link, for example `?transport=http&status=failed&sort=tokens-desc`).
 
 ## What it checks (zero LLM calls)
 
@@ -60,7 +60,7 @@ Exit codes: `0` passed (or warned without `--strict`), `1` failed (or warned wit
 ```text
 # 1. Breaking change with 0 token delta (exits 1 even with --max-token-delta 500)
 #    `search_docs` changed `scope` from optional to required
-mcp-probe diff v0.4.2  |  REGRESSION (breaking-tool-schema)
+mcp-probe diff v0.5.0  |  REGRESSION (breaking-tool-schema)
 Score: 92 (A) -> 92 (A) [0]  |  Tools: 0  |  Tokens: 0  |  Bytes: 0
 
 Breaking tool schema changes:
@@ -68,7 +68,7 @@ Breaking tool schema changes:
 
 # 2. Non-breaking optional addition (exits 0 when within --max-token-delta)
 #    `search_docs` added optional `limit` parameter
-mcp-probe diff v0.4.2  |  OK
+mcp-probe diff v0.5.0  |  OK
 Score: 92 (A) -> 92 (A) [0]  |  Tools: 0  |  Tokens: +12  |  Bytes: +48
 
 Tool changes:
@@ -96,11 +96,83 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: efekamak/mcp-probe@v0.4.2
+      - uses: efekamak/mcp-probe@v0.5.0
         with:
           command: node
           args: '["dist/server.js"]'
 ```
+
+### PR regression gate (baseline diff)
+
+Pass `baseline-path` with a previous `mcp-probe` JSON report and the Action diffs it against the current run using the same engine as `mcp-probe diff`. The Job Summary shows the regular audit table with the diff (score delta, token delta, tool changes, and breaking tool parameter changes) right below it, so reviewers see the impact of a PR at a glance.
+
+The simplest self-contained setup audits the PR base branch first and uses its report as the baseline:
+
+```yaml
+jobs:
+  mcp-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+          path: base
+          persist-credentials: false
+
+      - run: npm ci && npm run build
+      - run: npm ci && npm run build
+        working-directory: base
+
+      - name: Audit base branch
+        id: base
+        uses: efekamak/mcp-probe@v0.5.0
+        with:
+          command: node
+          args: '["dist/server.js"]'
+          working-directory: base
+          fail-on: none
+
+      - name: Audit PR head against base
+        id: head
+        uses: efekamak/mcp-probe@v0.5.0
+        with:
+          command: node
+          args: '["dist/server.js"]'
+          baseline-path: ${{ steps.base.outputs.result-path }}
+          max-token-delta: "500"
+```
+
+A report downloaded from a `main` branch artifact works the same way. `baseline-path` must resolve (after following symlinks) inside `GITHUB_WORKSPACE` or `RUNNER_TEMP`, must be at most 8 MiB, and must be a valid `mcp-probe` report.
+
+Gating rules when `baseline-path` is set:
+
+- `fail-on-breaking: true` (default) fails the step on breaking tool schema changes (a parameter became required, or a parameter was removed), newly failing checks, new provider errors, or new safety errors. Set it to `false` to only report them.
+- `max-token-delta` fails the step when `tools/list` grew by more than that many tokens. It cannot be combined with a baseline produced by a different tokenizer.
+- `fail-on` still applies to the current audit on its own. Use `fail-on: none` to gate only on regressions for a server that already has known failures.
+
+### Authenticated servers (headers and env)
+
+```yaml
+      - uses: efekamak/mcp-probe@v0.5.0
+        with:
+          http-url: https://mcp.example.com/mcp
+          http-headers: |
+            Authorization: Bearer ${{ secrets.MCP_TOKEN }}
+            X-Workspace: ${{ secrets.MCP_WORKSPACE_ID }}
+
+      - uses: efekamak/mcp-probe@v0.5.0
+        with:
+          command: npx
+          args: '["-y", "@example/mcp-server"]'
+          stdio-env: |
+            EXAMPLE_API_KEY=${{ secrets.EXAMPLE_API_KEY }}
+```
+
+Every non-empty value in `http-headers` and `stdio-env` (and the bare credential after an auth scheme such as `Bearer`) is registered with `core.setSecret` before any other work, and is redacted as `[REDACTED_SECRET]` from the JSON report, SARIF report, Job Summary, outputs, and failure messages, even if the server echoes it back. Because every value is treated as a secret, avoid passing very short non-secret values (such as `1`) through these inputs, since every occurrence of them is masked too. Blank lines and lines starting with `#` are ignored. Header names are validated, duplicates are rejected, and protocol headers managed by mcp-probe (`content-type`, `accept`, `mcp-session-id`, `mcp-protocol-version`, and similar) cannot be overridden. An empty header value fails the step, which usually means the secret is not available to the workflow run (for example on pull requests from forks).
 
 ### Action inputs
 
@@ -114,6 +186,11 @@ jobs:
 | `fail-on` | `fail` | Failure threshold: `fail`, `warn`, or `none`. |
 | `tokenizer` | `o200k_base` | Token counter for context budget: `o200k_base` or `bytes4`. |
 | `gemini-mode` | `json-schema` | Gemini schema mode: `json-schema` (`parametersJsonSchema`) or `parameters` (strict legacy OpenAPI subset). |
+| `http-headers` | `""` | Newline-separated `Key: Value` headers for authenticated Streamable HTTP endpoints. Requires `http-url`. Values are masked and redacted. |
+| `stdio-env` | `""` | Newline-separated `KEY=VALUE` environment variables for the stdio server. Requires `command`. Values are masked and redacted. |
+| `baseline-path` | `""` | Previous `mcp-probe` JSON report to diff against (inside `GITHUB_WORKSPACE` or `RUNNER_TEMP`). |
+| `max-token-delta` | `""` | Maximum allowed `tools/list` token increase versus `baseline-path` (`0` to `1000000`). Requires `baseline-path`. |
+| `fail-on-breaking` | `true` | With `baseline-path`, fail on breaking tool schema changes, newly failing checks, new provider errors, or new safety errors. |
 
 ### Action outputs
 
@@ -127,11 +204,15 @@ jobs:
 | `failed-checks` | Number of failed checks. |
 | `result-path` | Path under `RUNNER_TEMP` to the JSON audit report. |
 | `sarif-path` | Path under `RUNNER_TEMP` to the SARIF 2.1.0 report for GitHub Code Scanning. |
+| `token-delta` | Signed token delta versus `baseline-path` (for example `-12` or `340`). Empty without a baseline or when the tokenizers differ. |
+| `breaking-changes` | Number of tools with breaking schema changes versus `baseline-path` (`0` without a baseline). |
+| `regressed-checks` | Number of checks that newly fail versus `baseline-path` (`0` without a baseline). |
 
 ## Security boundaries
 
 - Spawns stdio targets with `shell: false` (resolving `npm`/`npx` directly via `npm-cli.js`/`npx-cli.js` so Windows works without `cmd.exe`).
-- Strips host environment secrets (`GITHUB_TOKEN`, OIDC, API keys) from child processes unless explicitly passed via `--env`.
+- Strips host environment secrets (`GITHUB_TOKEN`, OIDC, API keys) from child processes unless explicitly passed via `--env` (CLI) or `stdio-env` (Action).
+- In the Action, masks every `http-headers` and `stdio-env` value with `core.setSecret` and redacts it from all reports, summaries, and outputs.
 - Scrubs detected secret patterns and host user paths from serialized reports and summaries.
 - Auditing an untrusted third-party MCP server still executes that server's process under the current user (not a VM sandbox).
 

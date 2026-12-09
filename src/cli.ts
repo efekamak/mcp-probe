@@ -9,13 +9,11 @@ import {
   formatTerminalDiff,
   formatTerminalReport,
 } from "./format.js";
-import { diffAuditReports, isValidAuditReport } from "./diff.js";
+import { diffAuditReports, isValidAuditReport, MAX_DIFF_REPORT_BYTES } from "./diff.js";
 import { probeMcpServer, TOOL_VERSION } from "./runner.js";
 import { scrubText } from "./sanitize.js";
 import { toSarifReport } from "./sarif.js";
 import type { AuditReport, GeminiSchemaMode, ProbeTarget, TokenizerMode } from "./types.js";
-
-const MAX_DIFF_REPORT_BYTES = 8 * 1024 * 1024;
 
 function printHelp(): void {
   process.stdout.write(`mcp-probe v${TOOL_VERSION}

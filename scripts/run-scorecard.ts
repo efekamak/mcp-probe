@@ -3,32 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { probeMcpServer, TOOL_VERSION } from "../src/runner.js";
 import type { AuditReport, ProbeTarget } from "../src/types.js";
-
-type CatalogStdioServer = {
-  id: string;
-  name: string;
-  package: string;
-  repositoryUrl?: string | null;
-  transport: "stdio";
-  command: string;
-  args: string[];
-};
-
-type CatalogHttpServer = {
-  id: string;
-  name: string;
-  package: string;
-  repositoryUrl?: string | null;
-  transport: "http";
-  url: string;
-};
-
-type CatalogServer = CatalogStdioServer | CatalogHttpServer;
-
-type CatalogFile = {
-  schemaVersion: 1;
-  servers: CatalogServer[];
-};
+import { SAFE_SLUG_REGEX, validateCatalog, type CatalogServer } from "./catalog.js";
 
 export type ScorecardEntry = {
   id: string;
@@ -64,14 +39,13 @@ const outArg = process.argv.find((a) => a.startsWith("--out="));
 const outPath = path.resolve(outArg ? outArg.slice("--out=".length) : "generated/scorecard.json");
 const dryRun = process.argv.includes("--dry-run");
 
-const catalogRaw = JSON.parse(
-  await fs.readFile(path.resolve("catalog/servers.json"), "utf8"),
-) as CatalogFile;
+const catalogRaw = validateCatalog(
+  JSON.parse(await fs.readFile(path.resolve("catalog/servers.json"), "utf8")) as unknown,
+);
 
 const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), "mcp-probe-scorecard-"));
 const resultsByIndex: Array<ScorecardEntry | undefined> = new Array(catalogRaw.servers.length);
 
-const SAFE_SLUG_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 async function probeEntry(srv: CatalogServer): Promise<ScorecardEntry> {
   if (!SAFE_SLUG_REGEX.test(srv.id)) {

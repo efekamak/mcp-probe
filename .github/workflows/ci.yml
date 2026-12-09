@@ -39,6 +39,33 @@ jobs:
           test "$OUT_FAILED" = "0"
           test -f "$OUT_RESULT_PATH"
 
+      - name: Action integration (baseline diff gate + masked stdio-env)
+        id: probe_gate
+        uses: ./
+        with:
+          command: node
+          args: '["tests/fixtures/echo-secret-stdio-server.mjs"]'
+          stdio-env: |
+            MCP_PROBE_FIXTURE_SECRET=ci-fixture-secret-value-0123
+          fail-on: none
+          baseline-path: ${{ steps.probe_good.outputs.result-path }}
+          fail-on-breaking: "false"
+
+      - name: Assert baseline gate outputs and secret redaction
+        shell: bash
+        env:
+          OUT_BREAKING: ${{ steps.probe_gate.outputs.breaking-changes }}
+          OUT_REGRESSED: ${{ steps.probe_gate.outputs.regressed-checks }}
+          OUT_TOKEN_DELTA: ${{ steps.probe_gate.outputs.token-delta }}
+          OUT_RESULT_PATH: ${{ steps.probe_gate.outputs.result-path }}
+          OUT_SARIF_PATH: ${{ steps.probe_gate.outputs.sarif-path }}
+        run: |
+          test -n "$OUT_TOKEN_DELTA"
+          test "$OUT_BREAKING" -ge 0
+          test "$OUT_REGRESSED" -ge 1
+          grep -q "REDACTED_SECRET" "$OUT_RESULT_PATH"
+          ! grep -q "ci-fixture-secret-value-0123" "$OUT_RESULT_PATH" "$OUT_SARIF_PATH"
+
       - name: Action integration (broken stdio fixture must fail)
         id: probe_broken
         continue-on-error: true

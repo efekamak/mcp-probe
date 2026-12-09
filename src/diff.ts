@@ -84,6 +84,9 @@ export type AuditDiff = {
   breakingToolChanges: BreakingToolChange[];
 };
 
+/** Upper bound for a single audit report read from disk (CLI diff and Action baseline-path). */
+export const MAX_DIFF_REPORT_BYTES = 8 * 1024 * 1024;
+
 const VALID_GRADES = new Set<string>(["A", "B", "C", "D", "F"]);
 const VALID_STATUSES = new Set<string>(["passed", "warned", "failed", "error"]);
 const VALID_CHECK_STATUSES = new Set<string>(["pass", "warn", "fail", "skip"]);

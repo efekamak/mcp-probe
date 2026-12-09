@@ -8,6 +8,7 @@ export {
 export {
   diffAuditReports,
   isValidAuditReport,
+  MAX_DIFF_REPORT_BYTES,
   type AuditDiff,
   type BreakingToolChange,
   type CheckDelta,

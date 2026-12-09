@@ -2,11 +2,24 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as core from "@actions/core";
-import { formatMarkdownSummary } from "../src/format.js";
+import type { AuditDiff } from "../src/diff.js";
+import { formatMarkdownDiff, formatMarkdownSummary } from "../src/format.js";
 import { probeMcpServer } from "../src/runner.js";
 import { scrubText } from "../src/sanitize.js";
 import { toSarifReport } from "../src/sarif.js";
-import type { GeminiSchemaMode, ProbeTarget, TokenizerMode } from "../src/types.js";
+import type { AuditReport, GeminiSchemaMode, ProbeTarget, TokenizerMode } from "../src/types.js";
+import {
+  collectSecretCandidates,
+  createSecretRedactor,
+  evaluateBaselineGate,
+  parseBooleanInput,
+  parseHttpHeadersInput,
+  parseMaxTokenDeltaInput,
+  parseStdioEnvInput,
+  readBaselineReport,
+  resolveBaselinePath,
+  type BaselineGateResult,
+} from "./lib.js";
 
 function parseArgsInput(raw: string): string[] {
   const trimmed = raw.trim();
@@ -106,6 +119,15 @@ async function writeArtifactFile(runnerTemp: string, ext: "json" | "sarif", text
 }
 
 export async function run(): Promise<void> {
+  // Mask every secret-looking input value before anything else can log or throw.
+  const httpHeadersRaw = core.getInput("http-headers");
+  const stdioEnvRaw = core.getInput("stdio-env");
+  const secretCandidates = collectSecretCandidates(httpHeadersRaw, stdioEnvRaw);
+  for (const secret of secretCandidates) {
+    core.setSecret(secret);
+  }
+  const redactor = createSecretRedactor(secretCandidates);
+
   try {
     const command = core.getInput("command").trim();
     const argsRaw = core.getInput("args");
@@ -115,6 +137,9 @@ export async function run(): Promise<void> {
     const failOn = (core.getInput("fail-on").trim() || "fail").toLowerCase();
     const tokenizerRaw = (core.getInput("tokenizer").trim() || "o200k_base").toLowerCase();
     const geminiModeRaw = (core.getInput("gemini-mode").trim() || "json-schema").toLowerCase();
+    const baselineInput = core.getInput("baseline-path").trim();
+    const maxTokenDelta = parseMaxTokenDeltaInput(core.getInput("max-token-delta"));
+    const failOnBreaking = parseBooleanInput(core.getInput("fail-on-breaking"), "fail-on-breaking", true);
 
     if (!["fail", "warn", "none"].includes(failOn)) {
       throw new Error(`Invalid fail-on value "${failOn}" (expected fail, warn, or none).`);
@@ -143,12 +168,35 @@ export async function run(): Promise<void> {
       throw new Error("Specify exactly one of 'command' (stdio) or 'http-url' (Streamable HTTP).");
     }
 
+    const headers = parseHttpHeadersInput(httpHeadersRaw);
+    const stdioEnv = parseStdioEnvInput(stdioEnvRaw);
+    if (Object.keys(headers).length > 0 && httpUrl.length === 0) {
+      throw new Error("http-headers requires http-url (Streamable HTTP transport).");
+    }
+    if (Object.keys(stdioEnv).length > 0 && command.length === 0) {
+      throw new Error("stdio-env requires command (stdio transport).");
+    }
+    if (maxTokenDelta !== null && baselineInput.length === 0) {
+      throw new Error("max-token-delta requires baseline-path.");
+    }
+
     const workspaceDir = process.env.GITHUB_WORKSPACE || process.cwd();
     const runnerTemp = process.env.RUNNER_TEMP || "";
 
+    // Validate and load the baseline before spending time on the live audit.
+    let baseline: AuditReport | null = null;
+    if (baselineInput.length > 0) {
+      const baselinePath = await resolveBaselinePath(baselineInput, { workspaceDir, runnerTemp });
+      baseline = redactor.redactDeep(await readBaselineReport(baselinePath));
+    }
+
     let target: ProbeTarget;
     if (httpUrl.length > 0) {
-      target = { transport: "http", url: httpUrl };
+      target = {
+        transport: "http",
+        url: httpUrl,
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      };
     } else {
       const cwd = await resolveWorkingDir(workspaceDir, workingDirInput);
       target = {
@@ -156,15 +204,25 @@ export async function run(): Promise<void> {
         command,
         args: parseArgsInput(argsRaw),
         cwd,
+        ...(Object.keys(stdioEnv).length > 0 ? { env: stdioEnv } : {}),
       };
     }
 
-    const report = await probeMcpServer(target, {
-      stepTimeoutMs: timeoutMs,
-      failOnWarn: failOn === "warn",
-      tokenizer,
-      geminiMode,
-    });
+    const report = redactor.redactDeep(
+      await probeMcpServer(target, {
+        stepTimeoutMs: timeoutMs,
+        failOnWarn: failOn === "warn",
+        tokenizer,
+        geminiMode,
+      }),
+    );
+
+    let gate: BaselineGateResult | null = null;
+    let diff: AuditDiff | null = null;
+    if (baseline) {
+      gate = evaluateBaselineGate(baseline, report, { maxTokenDelta, failOnBreaking });
+      diff = redactor.redactDeep(gate.diff);
+    }
 
     let resultPath = "";
     let sarifPath = "";
@@ -173,7 +231,7 @@ export async function run(): Promise<void> {
       sarifPath = await writeArtifactFile(
         runnerTemp,
         "sarif",
-        `${JSON.stringify(toSarifReport(report), null, 2)}\n`,
+        `${JSON.stringify(redactor.redactDeep(toSarifReport(report)), null, 2)}\n`,
       );
     }
 
@@ -185,32 +243,55 @@ export async function run(): Promise<void> {
     core.setOutput("failed-checks", String(report.counts.fail));
     core.setOutput("result-path", resultPath);
     core.setOutput("sarif-path", sarifPath);
+    core.setOutput("token-delta", gate && gate.tokenDelta !== null ? String(gate.tokenDelta) : "");
+    core.setOutput("breaking-changes", String(gate ? gate.breakingChanges : 0));
+    core.setOutput("regressed-checks", String(gate ? gate.regressedChecks : 0));
+
+    if (gate && gate.tokenDelta === null) {
+      core.warning("Baseline and current reports use different tokenizers; token-delta is not comparable.");
+    }
 
     if (process.env.GITHUB_STEP_SUMMARY) {
       try {
-        await core.summary.addRaw(formatMarkdownSummary(report)).write();
+        const markdown = diff
+          ? `${formatMarkdownSummary(report)}\n${formatMarkdownDiff(diff)}`
+          : formatMarkdownSummary(report);
+        await core.summary.addRaw(redactor.redactText(markdown)).write();
       } catch {
         core.warning("Could not write GitHub Step Summary.");
       }
     }
 
+    const problems: string[] = [];
     if (report.status === "error") {
-      core.setFailed(`mcp-probe error: ${report.fatalError ?? "could not audit MCP server"}`);
+      problems.push(`mcp-probe error: ${report.fatalError ?? "could not audit MCP server"}`);
     } else if (failOn === "fail" && report.status === "failed") {
-      core.setFailed(
+      problems.push(
         `mcp-probe failed (Grade ${report.grade}, ${report.score}/100, ${report.counts.fail} failed check(s)).`,
       );
     } else if (failOn === "warn" && (report.status === "failed" || report.status === "warned")) {
-      core.setFailed(
+      problems.push(
         `mcp-probe did not pass cleanly under fail-on=warn (Grade ${report.grade}, ${report.score}/100).`,
       );
+    }
+    if (gate && gate.failures.length > 0) {
+      problems.push(`mcp-probe baseline regression: ${gate.failures.join("; ")}.`);
+    }
+
+    if (problems.length > 0) {
+      core.setFailed(redactor.redactText(problems.join(" ")));
     } else {
+      const deltaNote = gate
+        ? ` | baseline diff: ${gate.tokenDelta === null ? "n/a" : gate.tokenDelta} tokens, ${gate.breakingChanges} breaking, ${gate.regressedChecks} regressed`
+        : "";
       core.info(
-        `mcp-probe ${report.status}: Grade ${report.grade} (${report.score}/100), ${report.context.toolCount} tools`,
+        redactor.redactText(
+          `mcp-probe ${report.status}: Grade ${report.grade} (${report.score}/100), ${report.context.toolCount} tools${deltaNote}`,
+        ),
       );
     }
   } catch (err) {
-    const msg = scrubText(err instanceof Error ? err.message : String(err), 300);
+    const msg = redactor.redactText(scrubText(err instanceof Error ? err.message : String(err), 300));
     core.setOutput("status", "error");
     core.setOutput("score", "0");
     core.setOutput("grade", "F");
@@ -219,6 +300,9 @@ export async function run(): Promise<void> {
     core.setOutput("failed-checks", "0");
     core.setOutput("result-path", "");
     core.setOutput("sarif-path", "");
+    core.setOutput("token-delta", "");
+    core.setOutput("breaking-changes", "0");
+    core.setOutput("regressed-checks", "0");
     core.setFailed(`mcp-probe error: ${msg}`);
   }
 }

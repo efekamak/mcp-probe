@@ -1,5 +1,77 @@
 const SAFE_SLUG_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
+// Shareable view state (?q=...&transport=...&status=...&sort=...). Every incoming value is
+// whitelisted; unknown values fall back to defaults. The query is only ever used for
+// substring matching and as an <input> value, never as HTML.
+export const TRANSPORT_FILTERS = Object.freeze(["all", "http", "stdio"]);
+export const STATUS_FILTERS = Object.freeze(["all", "failed", "warned", "passed"]);
+export const SORT_MODES = Object.freeze(["score-asc", "score-desc", "tokens-desc", "tools-desc", "name-asc"]);
+export const DEFAULT_VIEW_STATE = Object.freeze({
+  query: "",
+  transport: "all",
+  status: "all",
+  sort: "score-asc",
+});
+export const MAX_QUERY_LENGTH = 100;
+const VIEW_PARAM_KEYS = ["q", "transport", "status", "sort"];
+const URL_SYNC_DEBOUNCE_MS = 250;
+
+export function sanitizeQuery(raw) {
+  if (typeof raw !== "string") return "";
+  // eslint-disable-next-line no-control-regex
+  return raw.replace(/[\u0000-\u001F\u007F-\u009F​-‏‪-‮⁠-⁯﻿]/g, "").slice(0, MAX_QUERY_LENGTH);
+}
+
+function pickAllowed(raw, allowed, fallback) {
+  if (typeof raw !== "string") return fallback;
+  const value = raw.trim().toLowerCase();
+  return allowed.includes(value) ? value : fallback;
+}
+
+function toSearchParams(search) {
+  if (typeof search !== "string") return new URLSearchParams();
+  try {
+    return new URLSearchParams(search);
+  } catch {
+    return new URLSearchParams();
+  }
+}
+
+export function parseViewState(search) {
+  const params = toSearchParams(search);
+  return {
+    query: sanitizeQuery(params.get("q") ?? ""),
+    transport: pickAllowed(params.get("transport"), TRANSPORT_FILTERS, DEFAULT_VIEW_STATE.transport),
+    status: pickAllowed(params.get("status"), STATUS_FILTERS, DEFAULT_VIEW_STATE.status),
+    sort: pickAllowed(params.get("sort"), SORT_MODES, DEFAULT_VIEW_STATE.sort),
+  };
+}
+
+// Returns "" or "?..." with default values omitted. Unrelated params in existingSearch are kept.
+export function serializeViewState(state, existingSearch = "") {
+  const params = toSearchParams(existingSearch);
+  for (const key of VIEW_PARAM_KEYS) params.delete(key);
+  const query = sanitizeQuery(state?.query ?? "").trim();
+  if (query.length > 0) params.set("q", query);
+  const transport = pickAllowed(state?.transport, TRANSPORT_FILTERS, DEFAULT_VIEW_STATE.transport);
+  if (transport !== DEFAULT_VIEW_STATE.transport) params.set("transport", transport);
+  const status = pickAllowed(state?.status, STATUS_FILTERS, DEFAULT_VIEW_STATE.status);
+  if (status !== DEFAULT_VIEW_STATE.status) params.set("status", status);
+  const sort = pickAllowed(state?.sort, SORT_MODES, DEFAULT_VIEW_STATE.sort);
+  if (sort !== DEFAULT_VIEW_STATE.sort) params.set("sort", sort);
+  const out = params.toString();
+  return out.length > 0 ? `?${out}` : "";
+}
+
+// True when a search query, transport filter, or status filter narrows the list (sort is not a filter).
+export function hasActiveFilters(state) {
+  return (
+    sanitizeQuery(state?.query ?? "").trim().length > 0 ||
+    pickAllowed(state?.transport, TRANSPORT_FILTERS, DEFAULT_VIEW_STATE.transport) !== DEFAULT_VIEW_STATE.transport ||
+    pickAllowed(state?.status, STATUS_FILTERS, DEFAULT_VIEW_STATE.status) !== DEFAULT_VIEW_STATE.status
+  );
+}
+
 export function toolNamesOf(entry) {
   const ctx = entry?.report?.context;
   const list = Array.isArray(ctx?.tools) && ctx.tools.length > 0
@@ -148,7 +220,7 @@ function renderCard(entry) {
     providerPill("Cursor", r.providers.cursor),
   );
   if (r.status === "error") {
-    providers.append(el("span", "pill neutral", "Safety —"));
+    providers.append(el("span", "pill neutral", "Safety n/a"));
   } else {
     const safetyCls = r.safety.passed ? (r.safety.warnings > 0 ? "warn" : "pass") : "fail";
     providers.append(
@@ -284,15 +356,55 @@ async function init() {
     node: renderCard(entry),
   }));
 
-  const state = {
-    status: "all",
-    transport: "all",
-    query: "",
-    sort: "score-asc",
-  };
+  const state = parseViewState(window.location.search);
 
   const container = document.getElementById("cards");
   const countEl = document.getElementById("result-count");
+  const statusButtons = Array.from(document.querySelectorAll("#filters .filter-btn"));
+  const transportButtons = Array.from(document.querySelectorAll("#transport-filters .filter-btn"));
+  const searchInput = document.getElementById("search");
+  const sortSelect = document.getElementById("sort");
+  const resetButton = document.getElementById("reset-filters");
+
+  function setActive(buttons, attr, value) {
+    for (const b of buttons) {
+      const active = b.dataset[attr] === value;
+      b.classList.toggle("is-active", active);
+      b.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+  }
+
+  function syncControls() {
+    setActive(statusButtons, "filter", state.status);
+    setActive(transportButtons, "transport", state.transport);
+    if (searchInput && searchInput.value !== state.query) searchInput.value = state.query;
+    if (sortSelect) sortSelect.value = state.sort;
+  }
+
+  let urlSyncTimer = null;
+  function writeUrl() {
+    urlSyncTimer = null;
+    const search = serializeViewState(state, window.location.search);
+    if (search === window.location.search) return;
+    try {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${window.location.pathname}${search}${window.location.hash}`,
+      );
+    } catch {
+      // Some browsers rate-limit replaceState; the next change retries.
+    }
+  }
+
+  function scheduleUrlSync(immediate = false) {
+    if (urlSyncTimer !== null) clearTimeout(urlSyncTimer);
+    if (immediate) {
+      writeUrl();
+    } else {
+      urlSyncTimer = setTimeout(writeUrl, URL_SYNC_DEBOUNCE_MS);
+    }
+  }
 
   function applyView() {
     const matching = items
@@ -308,53 +420,62 @@ async function init() {
     if (countEl) {
       countEl.textContent = `Showing ${matching.length} of ${items.length} servers`;
     }
+    if (resetButton) {
+      resetButton.hidden = !hasActiveFilters(state);
+    }
   }
 
-  const statusButtons = Array.from(document.querySelectorAll("#filters .filter-btn"));
   for (const btn of statusButtons) {
     btn.addEventListener("click", () => {
-      for (const b of statusButtons) {
-        b.classList.remove("is-active");
-        b.setAttribute("aria-pressed", "false");
-      }
-      btn.classList.add("is-active");
-      btn.setAttribute("aria-pressed", "true");
-      state.status = btn.dataset.filter ?? "all";
+      state.status = pickAllowed(btn.dataset.filter, STATUS_FILTERS, DEFAULT_VIEW_STATE.status);
+      syncControls();
       applyView();
+      scheduleUrlSync(true);
     });
   }
 
-  const transportButtons = Array.from(document.querySelectorAll("#transport-filters .filter-btn"));
   for (const btn of transportButtons) {
     btn.addEventListener("click", () => {
-      for (const b of transportButtons) {
-        b.classList.remove("is-active");
-        b.setAttribute("aria-pressed", "false");
-      }
-      btn.classList.add("is-active");
-      btn.setAttribute("aria-pressed", "true");
-      state.transport = btn.dataset.transport ?? "all";
+      state.transport = pickAllowed(btn.dataset.transport, TRANSPORT_FILTERS, DEFAULT_VIEW_STATE.transport);
+      syncControls();
       applyView();
+      scheduleUrlSync(true);
     });
   }
 
-  const searchInput = document.getElementById("search");
   if (searchInput) {
+    searchInput.maxLength = MAX_QUERY_LENGTH;
     searchInput.addEventListener("input", () => {
-      state.query = searchInput.value;
+      state.query = sanitizeQuery(searchInput.value);
       applyView();
+      scheduleUrlSync();
     });
   }
 
-  const sortSelect = document.getElementById("sort");
   if (sortSelect) {
     sortSelect.addEventListener("change", () => {
-      state.sort = sortSelect.value;
+      state.sort = pickAllowed(sortSelect.value, SORT_MODES, DEFAULT_VIEW_STATE.sort);
       applyView();
+      scheduleUrlSync(true);
     });
   }
 
+  if (resetButton) {
+    resetButton.addEventListener("click", () => {
+      state.query = DEFAULT_VIEW_STATE.query;
+      state.transport = DEFAULT_VIEW_STATE.transport;
+      state.status = DEFAULT_VIEW_STATE.status;
+      syncControls();
+      applyView();
+      scheduleUrlSync(true);
+      if (searchInput) searchInput.focus();
+    });
+  }
+
+  syncControls();
   applyView();
+  // Normalize the address bar when it carried invalid or default-valued params.
+  scheduleUrlSync(true);
 }
 
 if (typeof document !== "undefined") {
