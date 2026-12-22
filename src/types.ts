@@ -64,6 +64,8 @@ export type CheckResult = {
   status: CheckStatus;
   summary: string;
   details?: string[];
+  /** Observations that are reported but never change the check status or the score. */
+  notes?: string[];
 };
 
 export type ProviderIssue = {
@@ -75,6 +77,12 @@ export type ProviderIssue = {
   fix?: string;
 };
 
+/**
+ * Provider-dependent observation that does not affect the score. Kept apart from `issues`
+ * because v0.5.0 and older reject reports whose issues carry any severity except fail/warn.
+ */
+export type ProviderNote = Omit<ProviderIssue, "severity">;
+
 export type ProviderCompatibility = {
   provider: ProviderId;
   compatible: boolean;
@@ -83,6 +91,7 @@ export type ProviderCompatibility = {
   errors: number;
   warnings: number;
   issues: ProviderIssue[];
+  notes?: ProviderNote[];
 };
 
 export type ToolTokenEntry = {

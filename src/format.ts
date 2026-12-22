@@ -1,5 +1,5 @@
 import type { AuditDiff } from "./diff.js";
-import type { AuditReport, CheckStatus, ProviderId } from "./types.js";
+import type { AuditReport, CheckResult, CheckStatus, ProviderId } from "./types.js";
 
 function statusTag(status: CheckStatus): string {
   switch (status) {
@@ -12,6 +12,11 @@ function statusTag(status: CheckStatus): string {
     case "skip":
       return "[SKIP]";
   }
+}
+
+/** A passing check that carries unscored notes is labelled "note" so it never reads as a clean pass. */
+function isNoted(check: CheckResult): boolean {
+  return check.status === "pass" && (check.notes?.length ?? 0) > 0;
 }
 
 export function escapeHtml(text: string): string {
@@ -55,25 +60,30 @@ export function formatTerminalReport(report: AuditReport): string {
     const p = report.providers[id];
     const badge = p.compatible ? (p.warnings > 0 ? "WARN" : "PASS") : "FAIL";
     lines.push(
-      `  ${id.padEnd(10)} ${badge.padEnd(5)} ${p.compatibleTools}/${p.totalTools} tools (${p.errors} errors, ${p.warnings} warnings)`,
+      `  ${id.padEnd(10)} ${badge.padEnd(5)} ${p.compatibleTools}/${p.totalTools} tools (${p.errors} errors, ${p.warnings} warnings${p.notes?.length ? `, ${p.notes.length} notes` : ""})`,
     );
   }
   lines.push("");
 
   lines.push("Checks:");
   for (const check of report.checks) {
-    lines.push(`  ${statusTag(check.status)} ${check.title}`);
+    lines.push(`  ${isNoted(check) ? "[NOTE]" : statusTag(check.status)} ${check.title}`);
     lines.push(`         ${check.summary}`);
     if (check.details && check.details.length > 0) {
       for (const detail of check.details.slice(0, 4)) {
         lines.push(`           - ${detail}`);
       }
     }
+    for (const note of (check.notes ?? []).slice(0, 4)) {
+      lines.push(`           - note: ${note}`);
+    }
   }
+
+  const noted = report.checks.filter(isNoted).length;
 
   lines.push("");
   lines.push(
-    `Summary: ${report.counts.pass} passed, ${report.counts.warn} warned, ${report.counts.fail} failed, ${report.counts.skip} skipped`,
+    `Summary: ${report.counts.pass} passed${noted > 0 ? ` (${noted} with unscored notes)` : ""}, ${report.counts.warn} warned, ${report.counts.fail} failed, ${report.counts.skip} skipped`,
   );
   return `${lines.join("\n")}\n`;
 }
@@ -118,7 +128,7 @@ export function formatMarkdownSummary(report: AuditReport): string {
   );
   for (const check of report.checks) {
     lines.push(
-      `<tr><td><code>${escapeHtml(check.status)}</code></td><td>${escapeHtml(check.title)}</td><td>${escapeHtml(check.summary)}</td></tr>`,
+      `<tr><td><code>${isNoted(check) ? "note" : escapeHtml(check.status)}</code></td><td>${escapeHtml(check.title)}</td><td>${escapeHtml(check.summary)}</td></tr>`,
     );
   }
   lines.push("</tbody></table>");
@@ -129,6 +139,17 @@ export function formatMarkdownSummary(report: AuditReport): string {
     for (const check of nonPass) {
       for (const detail of (check.details ?? []).slice(0, 5)) {
         lines.push(`<li><strong>${escapeHtml(check.id)}:</strong> <code>${escapeHtml(detail)}</code></li>`);
+      }
+    }
+    lines.push("</ul>");
+  }
+
+  const withNotes = report.checks.filter((c) => (c.notes?.length ?? 0) > 0);
+  if (withNotes.length > 0) {
+    lines.push("<h4>Notes (not scored)</h4><ul>");
+    for (const check of withNotes) {
+      for (const note of (check.notes ?? []).slice(0, 3)) {
+        lines.push(`<li><strong>${escapeHtml(check.id)}:</strong> ${escapeHtml(note)}</li>`);
       }
     }
     lines.push("</ul>");

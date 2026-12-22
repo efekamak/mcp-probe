@@ -68,6 +68,10 @@
           Audits run daily on ephemeral GitHub-hosted Ubuntu runners with zero API keys and zero LLM calls.
           Token counts use the deterministic <code>o200k_base</code> BPE tokenizer on serialized <code>tools/list</code> output.
         </p>
+        <p>
+          Scoring changed in v0.6.0. Provider-specific notes and unexpected error codes marked NOTE no longer lower the score,
+          so earlier scores are not comparable.
+        </p>
         <p class="foot-links">
           <a href="https://github.com/efekamak/mcp-probe" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
           ·

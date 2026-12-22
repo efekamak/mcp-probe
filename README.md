@@ -13,15 +13,15 @@ Connects directly to any MCP server over **stdio** or **Streamable HTTP** (`appl
    - `tools/list`, `prompts/list`, and `resources/list` validity (unique names, valid URIs, path-traversal checks)
    - Unknown method returns JSON-RPC `-32601`
    - Unknown `tools/call` handled cleanly with JSON-RPC error or `isError: true`
-   - Invalid JSON-RPC request (`{"jsonrpc":"2.0","id":999001}`) and empty HTTP batch (`[]`) return `-32600` (not `-32700`, not HTML)
+   - Invalid JSON-RPC request (`{"jsonrpc":"2.0","id":999001}`) and empty HTTP batch (`[]`) return `-32600`, never HTML (another JSON-RPC code is noted, not scored)
    - Malformed JSON returns `-32700` without leaking HTML stack traces
    - Server stays alive and responds to `ping` after negative probes
    - Stdio stdout framing cleanliness (flags stray non-JSON log lines that corrupt stdio clients)
 2. **Cross-provider tool schema compatibility**
-   - **OpenAI:** tool name regex `^[a-zA-Z0-9_-]{1,64}$`, root `type: "object"`, array `items`, non-empty `enum`, strict-mode readiness (`additionalProperties: false`)
+   - **OpenAI:** tool name regex `^[a-zA-Z0-9_-]{1,64}$`, root `type: "object"`, array `items`, non-empty `enum`, plus unscored notes on strict-mode readiness (`additionalProperties: false`)
    - **Anthropic (Claude):** tool name regex `^[a-zA-Z0-9_-]{1,128}$`, root `type: "object"`, descriptions
-   - **Google Gemini:** tool name regex, root `type: "object"`, array `items`, top-level combinators, plus warnings (or hard failures under `--gemini-mode parameters`) for legacy `FunctionDeclaration.parameters` OpenAPI 3.0 restrictions (union `type` arrays, `$ref`, `$defs`, `oneOf`, `allOf`, `not`, `const`, `patternProperties`, `exclusiveMinimum`/`exclusiveMaximum`, `$schema`, `additionalProperties`, nested `anyOf`)
-   - **Cursor:** tool name limits, 40-tool active budget warning, MCP safety annotations (`readOnlyHint`, `destructiveHint`)
+   - **Google Gemini:** tool name regex, root `type: "object"`, array `items`, top-level combinators, plus unscored notes (or warnings and failures under `--gemini-mode parameters`) for legacy `FunctionDeclaration.parameters` OpenAPI 3.0 restrictions (union `type` arrays, `$ref`, `$defs`, `oneOf`, `allOf`, `not`, `const`, `patternProperties`, `exclusiveMinimum`/`exclusiveMaximum`, `$schema`, `additionalProperties`, nested `anyOf`)
+   - **Cursor:** tool name limits, 40-tool active budget warning, unscored notes on missing MCP safety annotations (`readOnlyHint`, `destructiveHint`; scored once under context)
    - **MCP 2025-06-18 static checks:** validates declared `outputSchema` object structure (`schema.output-schema`) and `annotations` hint field types (`schema.annotation-types`) without penalizing `2025-03-26` servers that omit them
 3. **Context & token budget**
    - Serialized UTF-8 byte size and deterministic `o200k_base` BPE token count (or fast `ceil(bytes / 4)` via `--tokenizer bytes4`) of `tools/list` injected on every model turn, heaviest tools breakdown, missing or oversized descriptions, and missing MCP annotations
@@ -29,6 +29,29 @@ Connects directly to any MCP server over **stdio** or **Streamable HTTP** (`appl
    - Flags invisible zero-width / BiDi Unicode characters (`U+200B..200F`, `U+202A..202E`, `U+2060..206F`, `U+FEFF`)
    - Flags prompt-injection directives (`ignore previous instructions`, `do not tell the user`, `<IMPORTANT>`, `<system>`, sensitive credential file references, cross-tool shadowing phrases) across tool/prompt/resource metadata, `inputSchema`, `outputSchema`, and string `annotations`
    - Flags unredacted secret patterns or host user filesystem paths leaked in server error responses
+
+## Scoring
+
+Every audit starts at 100. Each check counts once, however many tools it affects:
+
+| Result | Points |
+| --- | --- |
+| Failed safety check | -25 |
+| Failed protocol check | -15 |
+| Failed schema or context check | -12 |
+| Warning | -4 |
+| Note | 0 |
+
+Grades: `A` from 92, `B` from 80, `C` from 68, `D` from 50, `F` below that.
+
+A **note** marks something worth knowing that the server owner usually cannot or need not fix. It shows up in every output, but it never changes the score or status and never trips `--strict` or `fail-on: warn`. Notes cover:
+
+- Provider rules that depend on how the client sends the schema, such as OpenAI strict mode and Gemini's legacy `parameters` subset. The two disagree on `additionalProperties`, so no tool with parameters can satisfy both.
+- A well-formed JSON-RPC error with an unexpected code, an empty batch answered with HTTP 202, and unreadable stdio lines dropped without a reply. Official MCP SDK versions behave this way.
+
+HTML error pages, HTTP 5xx responses, hangs, and crashes are still scored.
+
+Notes were added in v0.6.0. Scores from earlier versions are not comparable, so regenerate stored `baseline-path` reports after upgrading.
 
 ## CLI usage
 
@@ -60,7 +83,7 @@ Exit codes: `0` passed (or warned without `--strict`), `1` failed (or warned wit
 ```text
 # 1. Breaking change with 0 token delta (exits 1 even with --max-token-delta 500)
 #    `search_docs` changed `scope` from optional to required
-mcp-probe diff v0.5.0  |  REGRESSION (breaking-tool-schema)
+mcp-probe diff v0.6.0  |  REGRESSION (breaking-tool-schema)
 Score: 92 (A) -> 92 (A) [0]  |  Tools: 0  |  Tokens: 0  |  Bytes: 0
 
 Breaking tool schema changes:
@@ -68,7 +91,7 @@ Breaking tool schema changes:
 
 # 2. Non-breaking optional addition (exits 0 when within --max-token-delta)
 #    `search_docs` added optional `limit` parameter
-mcp-probe diff v0.5.0  |  OK
+mcp-probe diff v0.6.0  |  OK
 Score: 92 (A) -> 92 (A) [0]  |  Tools: 0  |  Tokens: +12  |  Bytes: +48
 
 Tool changes:
@@ -96,7 +119,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: efekamak/mcp-probe@v0.5.0
+      - uses: efekamak/mcp-probe@v0.6.0
         with:
           command: node
           args: '["dist/server.js"]'
@@ -129,7 +152,7 @@ jobs:
 
       - name: Audit base branch
         id: base
-        uses: efekamak/mcp-probe@v0.5.0
+        uses: efekamak/mcp-probe@v0.6.0
         with:
           command: node
           args: '["dist/server.js"]'
@@ -138,7 +161,7 @@ jobs:
 
       - name: Audit PR head against base
         id: head
-        uses: efekamak/mcp-probe@v0.5.0
+        uses: efekamak/mcp-probe@v0.6.0
         with:
           command: node
           args: '["dist/server.js"]'
@@ -157,14 +180,14 @@ Gating rules when `baseline-path` is set:
 ### Authenticated servers (headers and env)
 
 ```yaml
-      - uses: efekamak/mcp-probe@v0.5.0
+      - uses: efekamak/mcp-probe@v0.6.0
         with:
           http-url: https://mcp.example.com/mcp
           http-headers: |
             Authorization: Bearer ${{ secrets.MCP_TOKEN }}
             X-Workspace: ${{ secrets.MCP_WORKSPACE_ID }}
 
-      - uses: efekamak/mcp-probe@v0.5.0
+      - uses: efekamak/mcp-probe@v0.6.0
         with:
           command: npx
           args: '["-y", "@example/mcp-server"]'

@@ -223,7 +223,7 @@ describe("mcp-probe stdio audit", () => {
     assert.match(md, /<h3>mcp-probe:/);
   });
 
-  it("catches stray stdout, wrong JSON-RPC code, schema failures, tool poisoning, and secret leaks", async () => {
+  it("catches stray stdout, schema failures, tool poisoning, and secret leaks", async () => {
     const report = await probeMcpServer({
       transport: "stdio",
       command: "node",
@@ -235,7 +235,8 @@ describe("mcp-probe stdio audit", () => {
 
     const byId = new Map(report.checks.map((c) => [c.id, c]));
     assert.equal(byId.get("protocol.stdio-stdout-clean")?.status, "fail");
-    assert.equal(byId.get("protocol.invalid-jsonrpc")?.status, "fail");
+    assert.equal(byId.get("protocol.invalid-jsonrpc")?.status, "pass", "a wrong error code is noted, not scored");
+    assert.equal(byId.get("protocol.invalid-jsonrpc")?.notes?.length, 1);
     assert.equal(byId.get("protocol.resources-list")?.status, "fail");
     assert.equal(byId.get("schema.compat-openai")?.status, "fail");
     assert.equal(byId.get("schema.compat-gemini")?.status, "fail");
@@ -270,14 +271,16 @@ describe("mcp-probe Streamable HTTP audit", () => {
     }
   });
 
-  it("catches HTML stack trace leaks and -32700 instead of -32600 over HTTP", async () => {
+  it("fails HTML stack trace leaks but only notes -32700 instead of -32600 over HTTP", async () => {
     const srv = await startLocalHttpServer("broken-html");
     try {
       const report = await probeMcpServer({ transport: "http", url: srv.url });
       assert.equal(report.status, "failed");
       const byId = new Map(report.checks.map((c) => [c.id, c]));
       assert.equal(byId.get("protocol.malformed-json")?.status, "fail");
-      assert.equal(byId.get("protocol.invalid-jsonrpc")?.status, "fail");
+      assert.equal(byId.get("protocol.invalid-jsonrpc")?.status, "pass");
+      assert.match(byId.get("protocol.invalid-jsonrpc")?.summary ?? "", /-32700 instead of -32600/);
+      assert.equal(byId.get("protocol.invalid-jsonrpc")?.notes?.length, 1);
       assert.equal(byId.get("safety.error-hygiene")?.status, "warn");
     } finally {
       await srv.close();
@@ -411,17 +414,13 @@ describe("CLI parsing and bundled GitHub Action", () => {
     assert.equal(nestedJsonSchema.providers.openai.compatible, false);
     assert.equal(nestedJsonSchema.providers.gemini.compatible, false); // missing items on badArr
     assert.ok(
-      nestedJsonSchema.providers.gemini.issues.some(
-        (i) => i.rule === "gemini.unsupported-exclusiveMinimum" && i.severity === "warn",
-      ),
+      nestedJsonSchema.providers.gemini.notes?.some((n) => n.rule === "gemini.unsupported-exclusiveMinimum"),
     );
     assert.ok(
-      nestedJsonSchema.providers.gemini.issues.some(
-        (i) => i.rule === "gemini.union-type-array" && i.severity === "warn",
-      ),
+      nestedJsonSchema.providers.gemini.notes?.some((n) => n.rule === "gemini.union-type-array"),
     );
 
-    // Pure exclusiveMinimum tool: warn in json-schema mode, fail in legacy parameters mode.
+    // Pure exclusiveMinimum tool: unscored note in json-schema mode, fail in legacy parameters mode.
     const exMinTool = {
       name: "paginated_list",
       description: "List items.",
@@ -432,7 +431,8 @@ describe("CLI parsing and bundled GitHub Action", () => {
     };
     const modernGemini = runSchemaChecks([exMinTool], { geminiMode: "json-schema" });
     assert.equal(modernGemini.providers.gemini.compatible, true);
-    assert.equal(modernGemini.providers.gemini.warnings, 1);
+    assert.equal(modernGemini.providers.gemini.warnings, 0);
+    assert.equal(modernGemini.providers.gemini.notes?.length, 1);
     const legacyGemini = runSchemaChecks([exMinTool], { geminiMode: "parameters" });
     assert.equal(legacyGemini.providers.gemini.compatible, false);
     assert.equal(legacyGemini.providers.gemini.errors, 1);
@@ -474,7 +474,8 @@ describe("CLI parsing and bundled GitHub Action", () => {
     assert.equal(weirdCtx.context.missingAnnotations, 2);
     const weirdSchema = runSchemaChecks(weirdTools);
     assert.equal(weirdSchema.providers.anthropic.warnings, 2);
-    assert.equal(weirdSchema.providers.cursor.warnings, 2);
+    assert.equal(weirdSchema.providers.cursor.warnings, 0, "missing annotations are scored once, by context.tool-annotations");
+    assert.equal(weirdSchema.providers.cursor.notes?.length, 2);
     const weirdSafety = runSafetyChecks(weirdTools, [], weirdPrompts, weirdResources);
     assert.equal(weirdSafety.safety.passed, true);
 

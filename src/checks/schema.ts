@@ -5,7 +5,11 @@ import type {
   ProviderCompatibility,
   ProviderId,
   ProviderIssue,
+  ProviderNote,
 } from "../types.js";
+
+/** `note` findings are reported but never affect the check status or the score. */
+type SchemaFinding = Omit<ProviderIssue, "severity"> & { severity: "fail" | "warn" | "note" };
 
 const OPENAI_NAME_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
 const ANTHROPIC_NAME_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -94,8 +98,8 @@ function checkToolForProvider(
   tool: McpTool,
   provider: ProviderId,
   geminiMode: GeminiSchemaMode,
-): ProviderIssue[] {
-  const issues: ProviderIssue[] = [];
+): SchemaFinding[] {
+  const issues: SchemaFinding[] = [];
   const schema = tool.inputSchema;
 
   // Name validation per provider
@@ -189,7 +193,8 @@ function checkToolForProvider(
       issues.push({
         tool: tool.name,
         rule: "cursor.annotations",
-        severity: "warn",
+        // Scored once, by context.tool-annotations.
+        severity: "note",
         message: "Tool does not declare MCP safety annotations (readOnlyHint / destructiveHint).",
       });
     }
@@ -197,7 +202,7 @@ function checkToolForProvider(
 
   // Deep schema walk
   const seenProviderRulePath = new Set<string>();
-  const addUnique = (issue: ProviderIssue) => {
+  const addUnique = (issue: SchemaFinding) => {
     const key = `${issue.rule}|${issue.path ?? ""}`;
     if (seenProviderRulePath.has(key)) return;
     seenProviderRulePath.add(key);
@@ -229,7 +234,7 @@ function checkToolForProvider(
           addUnique({
             tool: tool.name,
             rule: `openai.keyword-${kw}`,
-            severity: "warn",
+            severity: "note",
             message: `Schema keyword "${kw}" is unsupported in OpenAI strict tool schemas.`,
             path: `${schemaPath}.${kw}`,
           });
@@ -239,7 +244,8 @@ function checkToolForProvider(
         addUnique({
           tool: tool.name,
           rule: "openai.strict-additional-properties",
-          severity: "warn",
+          // strict: true is opt-in, and Gemini's OpenAPI subset rejects the same keyword.
+          severity: "note",
           message: "Object schema omits additionalProperties: false (incompatible with OpenAI strict: true).",
           path: schemaPath,
         });
@@ -247,7 +253,9 @@ function checkToolForProvider(
     }
 
     if (provider === "gemini") {
-      const legacyParamsSeverity: "fail" | "warn" = geminiMode === "parameters" ? "fail" : "warn";
+      // parametersJsonSchema accepts these keywords, so they only count in legacy "parameters" mode.
+      const legacyParamsSeverity = geminiMode === "parameters" ? "fail" : "note";
+      const legacyParamsWarning = geminiMode === "parameters" ? "warn" : "note";
       if (Array.isArray(obj.type)) {
         addUnique({
           tool: tool.name,
@@ -283,7 +291,7 @@ function checkToolForProvider(
           addUnique({
             tool: tool.name,
             rule: `gemini.warn-${kw}`,
-            severity: "warn",
+            severity: legacyParamsWarning,
             message: `Keyword "${kw}" is rejected by Gemini OpenAPI parameters unless clients strip it or use parametersJsonSchema.`,
             path: `${schemaPath}.${kw}`,
           });
@@ -293,7 +301,7 @@ function checkToolForProvider(
         addUnique({
           tool: tool.name,
           rule: "gemini.anyOf",
-          severity: "warn",
+          severity: legacyParamsWarning,
           message: 'Nested "anyOf" can fail on Gemini OpenAPI 3.0 endpoints depending on client translation.',
           path: `${schemaPath}.anyOf`,
         });
@@ -327,11 +335,15 @@ export function runSchemaChecks(
 
   for (const provider of providerIds) {
     const allIssues: ProviderIssue[] = [];
+    const notes: ProviderNote[] = [];
     let compatibleTools = 0;
 
     for (const tool of tools) {
       const toolIssues = checkToolForProvider(tool, provider, geminiMode);
-      allIssues.push(...toolIssues);
+      for (const { severity, ...finding } of toolIssues) {
+        if (severity === "note") notes.push(finding);
+        else allIssues.push({ ...finding, severity });
+      }
       if (!toolIssues.some((i) => i.severity === "fail")) {
         compatibleTools += 1;
       }
@@ -358,6 +370,7 @@ export function runSchemaChecks(
       errors,
       warnings,
       issues: allIssues,
+      ...(notes.length > 0 ? { notes } : {}),
     };
 
     const label =
@@ -383,11 +396,14 @@ export function runSchemaChecks(
         tools.length === 0
           ? "No tools exposed to check."
           : errors === 0 && warnings === 0
-            ? `All ${tools.length}/${tools.length} tool(s) compatible with ${label}.`
+            ? `All ${tools.length}/${tools.length} tool(s) compatible with ${label}.${notes.length > 0 ? ` ${notes.length} unscored note(s).` : ""}`
             : `${compatibleTools}/${tools.length} tool(s) compatible with ${label} (${errors} error(s), ${warnings} warning(s)).`,
       details: orderedIssues
         .slice(0, 8)
         .map((i) => `[${i.severity}] ${i.tool}${i.path ? ` (${i.path})` : ""}: ${i.message}`),
+      ...(notes.length > 0
+        ? { notes: notes.slice(0, 8).map((n) => `${n.tool}${n.path ? ` (${n.path})` : ""}: ${n.message}`) }
+        : {}),
     });
   }
 

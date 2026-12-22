@@ -33,6 +33,22 @@ function getJsonRpcError(res: RawProbeResult): { code: number; message: string }
   };
 }
 
+/**
+ * The server refused the message with a well-formed JSON-RPC error, only with another code than
+ * the spec asks for. The official SDKs do this themselves, so it is noted instead of scored.
+ * A 5xx status means the handler broke, and stays scored.
+ */
+function isCleanRejection(res: RawProbeResult): boolean {
+  return getJsonRpcError(res) !== null && (res.httpStatus === undefined || res.httpStatus < 500);
+}
+
+const WRONG_CODE_NOTE =
+  "Rejected cleanly with a different error code. Official MCP SDK versions do this too, so it is not scored.";
+const SILENT_STDIO_NOTE =
+  "Common stdio SDK behavior: unreadable lines are dropped without a reply. Not scored.";
+const EMPTY_BATCH_NOTE =
+  "Accepted with nothing to do. MCP 2025-06-18 removed JSON-RPC batching, so it is not scored.";
+
 function summarizeRaw(res: RawProbeResult): string {
   if (res.transportError) return `transport error: ${scrubText(res.transportError, 180)}`;
   if (res.timedOut) return "no response before timeout";
@@ -387,8 +403,9 @@ export async function runProtocolChecks(
       id: "protocol.unknown-method",
       category: "protocol",
       title: "Unknown method returns JSON-RPC -32601",
-      status: "warn",
+      status: isCleanRejection(unknownMethodRes) ? "pass" : "warn",
       summary: `Expected -32601, got ${unknownMethodErr.code} (${scrubText(unknownMethodErr.message, 100)}).`,
+      ...(isCleanRejection(unknownMethodRes) ? { notes: [WRONG_CODE_NOTE] } : {}),
     });
   } else {
     checks.push({
@@ -459,16 +476,18 @@ export async function runProtocolChecks(
       id: "protocol.invalid-jsonrpc",
       category: "protocol",
       title: "Invalid JSON-RPC request returns -32600",
-      status: "fail",
+      status: isCleanRejection(invalidReqRes) ? "pass" : "fail",
       summary: `Returned JSON-RPC ${invalidReqErr.code} instead of -32600 (${scrubText(invalidReqErr.message, 100)}).`,
+      ...(isCleanRejection(invalidReqRes) ? { notes: [WRONG_CODE_NOTE] } : {}),
     });
   } else if (invalidReqRes.timedOut && transport.kind === "stdio") {
     checks.push({
       id: "protocol.invalid-jsonrpc",
       category: "protocol",
       title: "Invalid JSON-RPC request returns -32600",
-      status: "warn",
+      status: "pass",
       summary: "Server silently dropped invalid JSON-RPC request on stdio instead of replying with -32600.",
+      notes: [SILENT_STDIO_NOTE],
     });
   } else {
     checks.push({
@@ -506,8 +525,18 @@ export async function runProtocolChecks(
         id: "protocol.empty-batch",
         category: "protocol",
         title: "Empty JSON-RPC batch rejected with -32600",
-        status: "warn",
+        status: isCleanRejection(emptyBatchRes) ? "pass" : "warn",
         summary: `Rejected empty batch [] with JSON-RPC ${emptyBatchErr.code} instead of -32600.`,
+        ...(isCleanRejection(emptyBatchRes) ? { notes: [WRONG_CODE_NOTE] } : {}),
+      });
+    } else if (emptyBatchRes.httpStatus === 202 && emptyBatchRes.rawBody.trim() === "") {
+      checks.push({
+        id: "protocol.empty-batch",
+        category: "protocol",
+        title: "Empty JSON-RPC batch rejected with -32600",
+        status: "pass",
+        summary: "Accepted empty batch [] with HTTP 202 instead of rejecting it with -32600.",
+        notes: [EMPTY_BATCH_NOTE],
       });
     } else {
       checks.push({
@@ -545,16 +574,18 @@ export async function runProtocolChecks(
       id: "protocol.malformed-json",
       category: "protocol",
       title: "Malformed JSON returns -32700",
-      status: "warn",
+      status: isCleanRejection(malformedRes) ? "pass" : "warn",
       summary: `Returned JSON-RPC ${malformedErr.code} instead of -32700.`,
+      ...(isCleanRejection(malformedRes) ? { notes: [WRONG_CODE_NOTE] } : {}),
     });
   } else if (malformedRes.timedOut && transport.kind === "stdio") {
     checks.push({
       id: "protocol.malformed-json",
       category: "protocol",
       title: "Malformed JSON returns -32700",
-      status: "warn",
+      status: "pass",
       summary: "Server silently ignored malformed JSON line on stdio instead of returning -32700.",
+      notes: [SILENT_STDIO_NOTE],
     });
   } else {
     checks.push({

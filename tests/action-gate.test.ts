@@ -464,7 +464,7 @@ describe("GitHub Action baseline-path diff gate", () => {
       assert.equal(gated.code, 1);
       assert.equal(gated.outputs["breaking-changes"], "1");
       assert.equal(gated.outputs["token-delta"], "40");
-      assert.equal(gated.outputs.status, "warned", "the audit itself still passes");
+      assert.equal(gated.outputs.status, "passed", "the audit itself still passes");
       assert.match(gated.stdout, /::error::mcp-probe baseline regression: 1 breaking tool schema change\(s\)/);
       assert.match(gated.summary, /<h3>mcp-probe diff: REGRESSION \(breaking-tool-schema\)/);
       assert.match(gated.summary, /search_docs:<\/strong> <code>\+required: query; -param: legacy/);

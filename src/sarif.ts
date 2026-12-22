@@ -54,8 +54,9 @@ export function toSarifReport(report: AuditReport): SarifLog {
   const artifactUri = toSafeArtifactUri(report);
 
   for (const check of report.checks) {
-    if (check.status !== "fail" && check.status !== "warn") continue;
-    const level: "error" | "warning" = check.status === "fail" ? "error" : "warning";
+    const noted = check.status === "pass" && (check.notes?.length ?? 0) > 0;
+    if (check.status !== "fail" && check.status !== "warn" && !noted) continue;
+    const level = check.status === "fail" ? "error" : check.status === "warn" ? "warning" : "note";
     if (!rulesMap.has(check.id)) {
       rulesMap.set(check.id, {
         id: check.id,
@@ -63,9 +64,10 @@ export function toSarifReport(report: AuditReport): SarifLog {
         defaultConfiguration: { level },
       });
     }
+    const lines = noted ? check.notes : check.details;
     const detailText =
-      check.details && check.details.length > 0
-        ? `${check.summary} Details: ${check.details.slice(0, 3).join("; ")}`
+      lines && lines.length > 0
+        ? `${check.summary} ${noted ? "Notes" : "Details"}: ${lines.slice(0, 3).join("; ")}`
         : check.summary;
     results.push({
       ruleId: check.id,

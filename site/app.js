@@ -278,7 +278,13 @@ function renderCard(entry) {
     for (const c of r.checks) {
       const tr = el("tr");
       const stCell = el("td");
-      stCell.append(el("span", `pill ${c.status === "skip" ? "warn" : c.status}`, c.status.toUpperCase()));
+      const notes = Array.isArray(c.notes) ? c.notes : [];
+      const noted = c.status === "pass" && notes.length > 0;
+      stCell.append(
+        noted
+          ? el("span", "pill neutral", "NOTE")
+          : el("span", `pill ${c.status === "skip" ? "warn" : c.status}`, c.status.toUpperCase()),
+      );
       const titleCell = el("td", "", c.title);
       const sumCell = el("td");
       sumCell.append(el("div", "", c.summary));
@@ -286,6 +292,13 @@ function renderCard(entry) {
         const ul = el("ul", "detail-list");
         for (const d of c.details) {
           ul.append(el("li", "", d));
+        }
+        sumCell.append(ul);
+      }
+      if (notes.length > 0) {
+        const ul = el("ul", "detail-list");
+        for (const n of notes) {
+          ul.append(el("li", "", n));
         }
         sumCell.append(ul);
       }
